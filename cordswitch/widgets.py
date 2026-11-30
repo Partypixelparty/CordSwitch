@@ -23,7 +23,7 @@ class MergedSlidingTabBar(QWidget):
         self._current = 0
         self._hovered = -1
         self._font = QFont("Segoe UI", 9, QFont.DemiBold)
-        self.setFixedHeight(35)
+        self.setFixedHeight(36)
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
 
@@ -135,7 +135,7 @@ class MergedSlidingTabBar(QWidget):
             if i == self._hovered:
                 path = QPainterPath()
                 rad = 7.0
-                x, y, w, h = r.x(), r.y() + 1.0, r.width(), r.height() - 3.0
+                x, y, w, h = r.x(), r.y() + 1.0, r.width(), self.height() - 4.0
                 path.moveTo(x, y + h)
                 path.lineTo(x, y + rad)
                 path.quadTo(x, y, x + rad, y)
@@ -148,7 +148,7 @@ class MergedSlidingTabBar(QWidget):
                 p.drawPath(path)
 
         x = self._pill_x
-        y = 1.0
+        y = 0.5
         w = self._pill_w
         h = float(self.height())
         rad = 7.0
@@ -167,12 +167,12 @@ class MergedSlidingTabBar(QWidget):
         p.drawPath(fill_path)
 
         border_path = QPainterPath()
-        border_path.moveTo(x, h - 0.5)
+        border_path.moveTo(x, h - 1.5)
         border_path.lineTo(x, y + rad)
         border_path.quadTo(x, y, x + rad, y)
         border_path.lineTo(x + w - rad, y)
         border_path.quadTo(x + w, y, x + w, y + rad)
-        border_path.lineTo(x + w, h - 0.5)
+        border_path.lineTo(x + w, h - 1.5)
         p.setPen(QPen(QColor("#2D3038"), 1.0))
         p.setBrush(Qt.NoBrush)
         p.drawPath(border_path)
@@ -180,7 +180,7 @@ class MergedSlidingTabBar(QWidget):
         p.setFont(self._font)
         for i, text in enumerate(self._labels):
             r = self._segment_rect(i)
-            text_rect = QRectF(r.x(), r.y(), r.width(), r.height() - 1.0)
+            text_rect = QRectF(r.x(), r.y(), r.width(), self.height() - 3.0)
             if i == self._current:
                 p.setPen(QColor("#FFFFFF"))
             elif i == self._hovered:

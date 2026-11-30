@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -274,9 +275,11 @@ class MainWindow(QMainWindow):
         hdr.addWidget(QLabel("DPAPI Vault", objectName="BrandBadge"))
         outer.addLayout(hdr)
 
-        tab_section = QVBoxLayout()
+        tab_section = QGridLayout()
         tab_section.setContentsMargins(0, 0, 0, 0)
-        tab_section.setSpacing(-1)
+        tab_section.setSpacing(0)
+        tab_section.setRowMinimumHeight(0, 34)
+        tab_section.setRowStretch(1, 1)
 
         self.tab_bar = MergedSlidingTabBar([
             "Login",
@@ -290,10 +293,10 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         pane_lay.addWidget(self.stack)
 
-        tab_section.addWidget(self.tab_bar)
-        tab_section.addWidget(self.pane, 1)
-        self.tab_bar.raise_()
+        tab_section.addWidget(self.pane, 1, 0)
+        tab_section.addWidget(self.tab_bar, 0, 0, 2, 1, Qt.AlignTop)
         outer.addLayout(tab_section, 1)
+        self.tab_bar.raise_()
 
         self.tab_bar.currentChanged.connect(self.stack.setCurrentIndex)
 
