@@ -6,6 +6,7 @@ import os
 import shutil
 import socket
 import subprocess
+import threading
 import time
 import uuid
 import winreg
@@ -14,7 +15,7 @@ from datetime import datetime
 import requests
 import websocket
 
-from cordswitch.api import decode_user_id
+from cordswitch.api import TOKEN_SEARCH_RE, decode_user_id
 from cordswitch.vault import PROFILES_DIR, SESSIONS_DIR, _kernel32, log
 
 
@@ -103,12 +104,37 @@ def cdp_call(ws, call_id: int, method: str, params: dict) -> dict:
     return {}
 
 
-def launch_browser_with_token(browser: dict, token: str, persistent: bool, uid: str = "", label: str = "") -> dict:
+def normalize_discord_start_url(start_url: str) -> str:
+    raw = (start_url or "").strip()
+    if not raw:
+        return "https://discord.com/channels/@me"
+    if raw.startswith(("https://discord.com/", "https://ptb.discord.com/", "https://canary.discord.com/")):
+        return raw
+    if raw.startswith("discord.com/"):
+        return "https://" + raw
+    if raw.startswith("/"):
+        return "https://discord.com" + raw
+    if raw.startswith("channels/") or raw.isdigit():
+        return f"https://discord.com/channels/{raw}" if raw.isdigit() else f"https://discord.com/{raw}"
+    return "https://discord.com/channels/@me"
+
+
+def launch_browser_with_token(
+    browser: dict,
+    token: str,
+    persistent: bool,
+    uid: str = "",
+    label: str = "",
+    proxy: str = "",
+    start_url: str = "",
+    incognito: bool = False,
+) -> dict:
     port = get_free_port()
     eff_uid = uid or decode_user_id(token)
     is_temp = (not persistent) or (not eff_uid)
     profile_dir = (SESSIONS_DIR / uuid.uuid4().hex[:10]) if is_temp else (PROFILES_DIR / f"acc_{eff_uid}")
     profile_dir.mkdir(parents=True, exist_ok=True)
+    dest_url = normalize_discord_start_url(start_url)
 
     cmd = [
         browser["exe"],
@@ -117,8 +143,13 @@ def launch_browser_with_token(browser: dict, token: str, persistent: bool, uid: 
         f"--user-data-dir={profile_dir}",
         "--no-first-run",
         "--no-default-browser-check",
-        "https://discord.com/login",
     ]
+    if incognito:
+        cmd.append("--incognito")
+    if proxy and proxy.strip():
+        cmd.append(f"--proxy-server={proxy.strip()}")
+    cmd.append("https://discord.com/login")
+
     proc = subprocess.Popen(cmd)
     log("INFO", f"Browser launched: {browser['name']} PID={proc.pid} Port={port} Dir={profile_dir}")
 
@@ -152,12 +183,16 @@ def launch_browser_with_token(browser: dict, token: str, persistent: bool, uid: 
             time.sleep(0.2)
 
         b64_tok = base64.b64encode(token.encode("utf-8")).decode("ascii")
+        dest_js = json.dumps(dest_url)
         js = (
             "(function(){"
             "try{window.localStorage.clear();}catch(e){}"
             f"var t=atob('{b64_tok}');"
-            "try{window.localStorage.setItem('token',JSON.stringify(t));}catch(e){return 'ERR:'+e.message;}"
-            "setTimeout(function(){window.location.replace('https://discord.com/channels/@me');},140);"
+            "var ok=false;"
+            "try{window.localStorage.setItem('token',JSON.stringify(t));ok=true;}catch(e){}"
+            "try{if(!ok&&document.body){var f=document.createElement('iframe');f.style.display='none';document.body.appendChild(f);f.contentWindow.localStorage.setItem('token',JSON.stringify(t));f.remove();ok=true;}}catch(e){}"
+            "if(!ok)return 'ERR:storage';"
+            f"setTimeout(function(){{window.location.replace({dest_js});}},140);"
             "return 'OK';"
             "})();"
         )
@@ -180,7 +215,81 @@ def launch_browser_with_token(browser: dict, token: str, persistent: bool, uid: 
         "profile_dir": str(profile_dir),
         "started_at": datetime.now().strftime("%H:%M:%S"),
         "is_temp": is_temp,
+        "proxy": (proxy or "").strip(),
     }
+
+
+def capture_token_interactive(
+    browser: dict,
+    stop_event: threading.Event | None = None,
+    proxy: str = "",
+    timeout_sec: int = 300,
+) -> str:
+    port = get_free_port()
+    profile_dir = SESSIONS_DIR / f"auth_{uuid.uuid4().hex[:8]}"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        browser["exe"],
+        f"--remote-debugging-port={port}",
+        "--remote-allow-origins=*",
+        f"--user-data-dir={profile_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+    ]
+    if proxy and proxy.strip():
+        cmd.append(f"--proxy-server={proxy.strip()}")
+    cmd.append("https://discord.com/login")
+
+    proc = subprocess.Popen(cmd)
+    extract_js = (
+        "(function(){"
+        "try{var d=window.localStorage&&window.localStorage.getItem('token');if(d&&d!=='null')return d;}catch(e){}"
+        "try{if(document.body){var f=document.createElement('iframe');f.style.display='none';document.body.appendChild(f);var v=f.contentWindow.localStorage.getItem('token');f.remove();return v||'';}}catch(e){}"
+        "return '';"
+        "})();"
+    )
+
+    deadline = time.time() + timeout_sec
+    try:
+        while time.time() < deadline:
+            if stop_event and stop_event.is_set():
+                raise RuntimeError("Browser login cancelled.")
+            if proc.poll() is not None:
+                raise RuntimeError("Browser window was closed before login finished.")
+
+            try:
+                r = requests.get(f"http://127.0.0.1:{port}/json", timeout=1.5)
+                if r.status_code == 200:
+                    for t in r.json():
+                        if t.get("type") == "page" and "discord.com" in (t.get("url") or ""):
+                            ws_url = t.get("webSocketDebuggerUrl") or ""
+                            if not ws_url:
+                                continue
+                            ws = websocket.create_connection(ws_url, timeout=3)
+                            try:
+                                ev = cdp_call(ws, 1, "Runtime.evaluate", {"expression": extract_js, "returnByValue": True})
+                            finally:
+                                ws.close()
+                            val = str((((ev.get("result") or {}).get("result") or {}).get("value")) or "").strip().strip("\"'")
+                            m = TOKEN_SEARCH_RE.search(val)
+                            if m:
+                                time.sleep(0.4)
+                                return m.group(0)
+            except Exception:
+                pass
+            time.sleep(0.75)
+
+        raise RuntimeError("Timed out waiting for Discord login.")
+    finally:
+        kill_pid(proc.pid)
+        for _ in range(5):
+            try:
+                if profile_dir.exists():
+                    shutil.rmtree(profile_dir)
+                break
+            except Exception:
+                time.sleep(0.25)
 
 
 def is_pid_alive(pid: int) -> bool:

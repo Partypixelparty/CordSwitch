@@ -3,9 +3,14 @@ import ctypes
 import ctypes.wintypes
 import json
 import os
+import secrets
 import threading
 from datetime import datetime
 from pathlib import Path
+
+from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", ".")) / "CordSwitch"
 SESSIONS_DIR = APP_DIR / "sessions"
@@ -97,6 +102,13 @@ def load_settings() -> dict:
         "default_browser": "",
         "persistent_profile": False,
         "auto_paste": True,
+        "incognito": False,
+        "auto_clean_temp": True,
+        "default_start_url": "",
+        "bio_templates": [
+            {"name": "Gaming", "bio": "Playing right now", "pronouns": "", "status": "dnd", "custom_status": "In Game"},
+            {"name": "Focus", "bio": "Heads down coding", "pronouns": "", "status": "idle", "custom_status": "Busy"},
+        ],
     }
     if SETTINGS_FILE.exists():
         try:
@@ -129,3 +141,72 @@ def save_accounts(items: list) -> None:
         tmp.replace(ACCOUNTS_FILE)
     except Exception as ex:
         log("ERROR", f"save_accounts: {ex}")
+
+
+def _derive_key(password: str, salt: bytes) -> bytes:
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=480_000)
+    return base64.urlsafe_b64encode(kdf.derive(password.encode("utf-8")))
+
+
+def export_vault_backup(path: str, password: str, accounts: list) -> int:
+    if not password:
+        raise ValueError("Password cannot be empty.")
+    portable = []
+    for a in accounts:
+        tok = ""
+        if a.get("encrypted_token"):
+            try:
+                tok = dpapi_unprotect(a["encrypted_token"])
+            except Exception:
+                tok = ""
+        if not tok:
+            continue
+        item = dict(a)
+        item.pop("encrypted_token", None)
+        item["token"] = tok
+        portable.append(item)
+
+    payload = json.dumps({"version": 2, "accounts": portable}).encode("utf-8")
+    salt = secrets.token_bytes(16)
+    enc = Fernet(_derive_key(password, salt)).encrypt(payload).decode("ascii")
+    Path(path).write_text(
+        json.dumps({"format": "cordswitch-backup", "version": 2, "salt": base64.b64encode(salt).decode("ascii"), "data": enc}, indent=2),
+        encoding="utf-8",
+    )
+    return len(portable)
+
+
+def import_vault_backup(path: str, password: str) -> list:
+    if not password:
+        raise ValueError("Password required.")
+    env = json.loads(Path(path).read_text(encoding="utf-8"))
+    if env.get("format") != "cordswitch-backup":
+        raise ValueError("Invalid backup file format.")
+    salt = base64.b64decode(env["salt"].encode("ascii"))
+    try:
+        raw = Fernet(_derive_key(password, salt)).decrypt(env["data"].encode("ascii"))
+    except InvalidToken:
+        raise ValueError("Wrong password or corrupted backup.")
+    items = json.loads(raw.decode("utf-8")).get("accounts") or []
+    restored = []
+    for it in items:
+        tok = it.pop("token", "")
+        if not tok:
+            continue
+        it["encrypted_token"] = dpapi_protect(tok)
+        restored.append(it)
+    return restored
+
+
+def export_tokens_txt(path: str, accounts: list) -> int:
+    lines = []
+    for a in accounts:
+        if a.get("encrypted_token"):
+            try:
+                tok = dpapi_unprotect(a["encrypted_token"])
+                if tok:
+                    lines.append(tok)
+            except Exception:
+                pass
+    Path(path).write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    return len(lines)
