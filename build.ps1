@@ -89,12 +89,17 @@ $png128Path = Join-Path $assetsDir 'logo128.png'
 [System.IO.File]::WriteAllBytes($logoPath, $png64)
 [System.IO.File]::WriteAllBytes($png128Path, $png128)
 
-$py = "$env:LOCALAPPDATA\Programs\Python\Python313\python.exe"
+$pythonCommand = Get-Command python.exe -ErrorAction SilentlyContinue
+if (-not $pythonCommand) {
+    throw "Python was not found on PATH. Install Python 3.11+ and ensure python.exe is on PATH."
+}
+$py = $pythonCommand.Source
 & $py -c "
 from PIL import Image
 im = Image.open(r'$png128Path')
 im.save(r'$icoPath', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64)])
 "
+if ($LASTEXITCODE -ne 0) { throw "Icon generation failed. Install Pillow with: python -m pip install Pillow" }
 Remove-Item $png128Path -Force -ErrorAction SilentlyContinue
 
 $args = @(
